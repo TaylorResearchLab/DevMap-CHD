@@ -13,7 +13,7 @@ from accepted_record_registry import record_key, recorded_hpo_id, require
 # Source phenotype semantics (not ontology traversal). The mapping keys are
 # reviewed concepts, and the row label/term is checked independently.
 ROUTES = {
-    'complete_unbalanced_avsd': {'HP:0006695':'broadMatch','HP:0001674':'exactMatch','HP:0011579':'exactMatch'},
+    'complete_unbalanced_avsd': {'HP:0006695':'broadMatch','HP:0001674':'broadMatch','HP:0011579':'broadMatch'},
     'avsd_unspecified': {'HP:0006695':'exactMatch'},
     'avsd_complete': {'HP:0006695':'broadMatch','HP:0001674':'exactMatch'},
     'tof_with_pa': {'HP:0012516':'exactMatch'},
@@ -101,7 +101,7 @@ def validate_site(f):
     if c=='tof_with_pa':require(f['site']=='compound_conotruncal','combined TOF/PA scope lost')
 
 def validate_data(source,central,expected,labels,approval):
-    require(source['schema']=='expanded_candidate_input_v1' and set(source)=={'schema','construction','persons','findings','laterality_observations','context_observations'},'unrecognized candidate schema or extra ontology input')
+    require(source['schema']=='expanded_candidate_input_v2' and set(source)=={'schema','construction','persons','findings','laterality_observations','context_observations'},'unrecognized candidate schema or extra ontology input')
     persons=index(source['persons'],'person_key'); findings=index(source['findings'],'finding_id')
     lat=index(source['laterality_observations'],'laterality_id'); ctx=index(source['context_observations'],'context_id')
     rows={record_key(x):x for x in central};require(len(rows)==len(central),'duplicate central record')
@@ -127,7 +127,7 @@ def validate_data(source,central,expected,labels,approval):
     # candidate matching. Unreported status has no fabricated observation.
     positive=collections.defaultdict(list)
     for x in lat.values():
-        require(x['person_key'] in persons and all(x.get(k) for k in ('compartment','kind','source_words','source_doi','locator','polarity')),'missing laterality evidence')
+        require(x['person_key'] in persons and all(x.get(k) for k in ('compartment','kind','source_description','source_doi','locator','polarity')),'missing laterality evidence')
         require(x['polarity'] in {'positive','negative_for_dextrocardia','unknown'},'unexpected polarity')
         if x['compartment']=='cardiac_position':
             require(x['orientation'] in {'not_stated','intrinsic_orientation_documented','secondary_displacement','unresolved'},'unreviewed cardiac position')
@@ -161,7 +161,7 @@ def validate_data(source,central,expected,labels,approval):
         if 'PS and PA disagree' in x['handling']:
             require(any({y['concept'] for y in a if y['person_key']==x['person']} >= {'ps_site_unknown','pulmonary_atresia'} for a in cgroups.values()),'expected discordant stenosis/atresia context missing')
     # Compare actual finding-to-accepted-row multiset with frozen oracle; the
-    # source words remain Agent A's distinct provenance, not reconstructed from it.
+    # source descriptions are Agent A's provenance summaries, not verbatim quotations.
     signature=lambda f:(f['person_key'],tuple(sorted(f['record_ids'])))
     require(collections.Counter(signature(f) for f in findings.values())==
             collections.Counter((f['person_key'],tuple(sorted(f['rows']))) for f in expected['findings']),
@@ -185,11 +185,11 @@ def validate_data(source,central,expected,labels,approval):
     }
     links=[]; by_row=collections.defaultdict(set)
     for f in findings.values():
-        require(f['person_key'] in persons and f['concept'] in ROUTES and f['source_words'] and f['source_doi'] and f['locator'],'unreviewed source concept or provenance')
+        require(f['person_key'] in persons and f['concept'] in ROUTES and f['source_description'] and f['source_doi'] and f['locator'],'unreviewed source concept or provenance')
         validate_site(f);require(len(f['record_ids'])==len(set(f['record_ids'])) and f['record_ids'],'duplicate or empty source scope')
         if f['concept'] in qualifiers:
             pattern=qualifiers[f['concept']]
-            require(re.search(pattern,f['source_words'],re.I) is not None and
+            require(re.search(pattern,f['source_description'],re.I) is not None and
                     any(re.search(pattern,w,re.I) is not None for w in reviewed_words[signature(f)]),
                     'unsupported specific source qualifier')
         # The frozen expected timing is an independent source-review constraint.
@@ -295,7 +295,7 @@ def snapshots(db,names=None):
 def add_tables(db,persons,findings,lat,ctx,records,links,search):
     db.executescript("""
 CREATE TABLE expanded_person(person_key TEXT PRIMARY KEY,family_key TEXT NOT NULL,uncertain_family_group TEXT,gene TEXT NOT NULL,laterality_status TEXT NOT NULL,detail TEXT NOT NULL);
-CREATE TABLE expanded_finding(finding_id TEXT PRIMARY KEY,person_key TEXT NOT NULL REFERENCES expanded_person,concept TEXT NOT NULL,source_words TEXT NOT NULL,site TEXT,level TEXT,side TEXT,timing TEXT,detail TEXT NOT NULL);
+CREATE TABLE expanded_finding(finding_id TEXT PRIMARY KEY,person_key TEXT NOT NULL REFERENCES expanded_person,concept TEXT NOT NULL,source_description TEXT NOT NULL,site TEXT,level TEXT,side TEXT,timing TEXT,detail TEXT NOT NULL);
 CREATE TABLE expanded_laterality(laterality_id TEXT PRIMARY KEY,person_key TEXT NOT NULL REFERENCES expanded_person,compartment TEXT NOT NULL,kind TEXT NOT NULL,polarity TEXT NOT NULL,orientation TEXT,detail TEXT NOT NULL);
 CREATE TABLE expanded_context(context_id TEXT PRIMARY KEY,person_key TEXT NOT NULL REFERENCES expanded_person,concept TEXT NOT NULL,detail TEXT NOT NULL);
 CREATE TABLE expanded_record(record_id TEXT PRIMARY KEY,manual_review TEXT NOT NULL CHECK(manual_review IN ('Y','N')),gene TEXT NOT NULL,phenotype TEXT NOT NULL,hpo_id TEXT NOT NULL,genetic_evidence TEXT NOT NULL,case_support TEXT NOT NULL,feature_evidence TEXT NOT NULL,reviewed_people INTEGER NOT NULL,reviewed_families_min INTEGER NOT NULL,reviewed_families_max INTEGER NOT NULL,reviewed_families_exact INTEGER,total_reported_people INTEGER,total_reported_families INTEGER,coverage_status TEXT NOT NULL,laterality_assessment TEXT NOT NULL,detail TEXT NOT NULL,
@@ -311,7 +311,7 @@ CREATE VIEW expanded_exact_person_search AS SELECT person_key,term_id,source_id,
 CREATE VIEW expanded_family_coverage AS SELECT record_id,reviewed_people,reviewed_families_min,reviewed_families_max,reviewed_families_exact,total_reported_people,total_reported_families,coverage_status,laterality_assessment FROM expanded_record;
 """)
     db.executemany('INSERT INTO expanded_person VALUES(?,?,?,?,?,?)',[(p['person_key'],p['family_key'],p['uncertain_family_group'],p['gene'],p['laterality_status'],canon(p)) for p in persons.values()])
-    db.executemany('INSERT INTO expanded_finding VALUES(?,?,?,?,?,?,?,?,?)',[(f['finding_id'],f['person_key'],f['concept'],f['source_words'],f['site'],f['level'],f['side'],f['timing'],canon(f)) for f in findings.values()])
+    db.executemany('INSERT INTO expanded_finding VALUES(?,?,?,?,?,?,?,?,?)',[(f['finding_id'],f['person_key'],f['concept'],f['source_description'],f['site'],f['level'],f['side'],f['timing'],canon(f)) for f in findings.values()])
     db.executemany('INSERT INTO expanded_laterality VALUES(?,?,?,?,?,?,?)',[(l['laterality_id'],l['person_key'],l['compartment'],l['kind'],l['polarity'],l['orientation'],canon(l)) for l in lat.values()])
     db.executemany('INSERT INTO expanded_context VALUES(?,?,?,?)',[(c['context_id'],c['person_key'],c['concept'],canon(c)) for c in ctx.values()])
     fields=('record_id','manual_review','gene','phenotype','hpo_id','genetic_evidence','case_support','feature_evidence','reviewed_people','reviewed_families_min','reviewed_families_max','reviewed_families_exact','total_reported_people','total_reported_families','coverage_status','laterality_assessment')

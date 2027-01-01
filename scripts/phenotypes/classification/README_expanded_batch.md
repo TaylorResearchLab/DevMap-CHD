@@ -47,3 +47,15 @@ Run synthetic tests from the repository root:
 ```bash
 python -m unittest discover -s tests/phenotypes -p 'test_classification*.py' -v
 ```
+
+### Bounded revision
+Compound complete unbalanced AVSD is narrower than both complete and unbalanced
+AVSD, so both retrieval relations are broadMatch, consistent with the fixed
+pilot. Exact complete AVSD remains exactMatch. Source-text fields in the new
+candidate input v2 and additive finding table are named `source_description`
+to identify summaries as well as literal source wording; they are not promised
+to be verbatim quotations. Original pilot tables remain unchanged. This revision
+does not certify arbitrary new source data. Before additional scaling, bind all
+person/source fields, laterality observations, timing, side, relation types and
+full central rows to an independently reviewed contract, with explicit handling
+of negative and partly evaluated laterality and unresolved single/common atrium.

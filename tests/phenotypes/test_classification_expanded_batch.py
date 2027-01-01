@@ -17,6 +17,10 @@ class ExpandedTests(unittest.TestCase):
         self.assertNotIn('HP:0006695',m.ROUTES['single_atrium'])
         self.assertNotIn('HP:0001631',m.ROUTES['single_atrium'])
         self.assertEqual(m.ROUTES['single_atrium']['HP:0011565'],'openCloseMatch')
+    def test_compound_avsd_is_broad_not_exact(self):
+        route=m.ROUTES['complete_unbalanced_avsd']
+        self.assertEqual(route,{'HP:0006695':'broadMatch','HP:0001674':'broadMatch','HP:0011579':'broadMatch'})
+        self.assertEqual(m.ROUTES['avsd_complete']['HP:0001674'],'exactMatch')
     def test_structured_arterial_site(self):
         good={'concept':'pa_stenosis_peripheral','site':'pulmonary_artery','level':'peripheral','side':'bilateral'}
         m.validate_site(good)
@@ -39,7 +43,7 @@ class ExpandedTests(unittest.TestCase):
         self.assertEqual(set(on)-set(off),{('X','HP:0005301','broadMatch','new_approved_search_only','A',None),
                                            ('Y','HP:0001636','broadMatch','new_approved_search_only','B',None)})
     def test_orientation_structured_not_keyword(self):
-        raw={'observation':{'laterality_id':'synthetic','person_key':'X','compartment':'cardiac_position','kind':'dextrocardia','polarity':'positive','orientation':'not_stated','source_words':'heart in right chest'}}
+        raw={'observation':{'laterality_id':'synthetic','person_key':'X','compartment':'cardiac_position','kind':'dextrocardia','polarity':'positive','orientation':'not_stated','source_description':'heart in right chest'}}
         self.assertEqual(m.routed_search({}, {},raw,{},[],set())[0][1],'HP:0001651')
         raw['observation']['orientation']='secondary_displacement'
         self.assertEqual(m.routed_search({}, {},raw,{},[],set()),[])
