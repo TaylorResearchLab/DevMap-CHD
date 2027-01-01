@@ -155,3 +155,61 @@ or changed scope, develop and separately review explicit route and test-contract
 extensions. Open single/common atrium remains unchanged; no additional
 retrieval, exact HPO assignment, shared valve or connections inferred.
 The fixed 19-row pilot and all previously signed outputs remain unchanged.
+
+### Contract v2 follow-up: staged findings only
+
+This section supersedes the explicit-contract CLI instructions above. The
+previously signed fixed source and engineering artifacts remain unchanged.
+Search results cover **staged findings only**, not every finding in the
+underlying clinical papers. No additional source extraction or new clinical
+search policy is authorized by this engineering revision.
+
+The independent contract now binds exact SQLite definitions and full inventory of
+all added views, using the signed reference's database and fixed pilot to derive
+them for the bounded replay. The CLI checks the contracted pilot view names
+against the pinned pilot and the actual persisted added views against contracted
+definitions, alongside the earlier typed/detail/relationship checks.
+
+Contract schema expanded_review_contract_v2 records distinct preparer and
+reviewer identities/SCUTER roles (`preparer_id=agent_a`, `reviewer_id=agent_b`).
+The verifier rejects matching names, matching IDs, and role/name aliases
+indicating self-review. Identity and source-review chronology still depend on
+the independent review log. The signed-reference adapter derives only the
+bounded projection from the accepted original manifest/SQL and existing
+reviewer signature; it records the old frozen expectation digest without
+claiming that separate extraction/reconciliation artifacts existed.
+
+For a future batch, a distinct reviewer must freeze their extraction before
+reconciliation and supply exact extraction and reconciliation artifacts.
+The future contract binds both SHA-256 digests. The reviewer separately signs an
+attestation (`expanded_independent_review_attestation_v1`) naming the preparer,
+reviewer, distinct role IDs, scope and review locator; exact contract SHA and
+the two evidence SHA digests; verdict `accepted for staging contract`.
+The operator retrieves two externally trusted SHA-256 pins from the independent
+SCUTER entry (contract and detached attestation, not the candidate package).
+The actual frozen extraction and reconciliation files must match both the
+contract and attestation, and all four artifact digests must differ.
+
+Future explicit CLI:
+`--review-contract CONTRACT.json --trusted-review-contract-sha256 REVIEWER_LOG_PIN --review-attestation ATTESTATION.json --trusted-review-attestation-sha256 SEPARATE_REVIEWER_LOG_PIN --reviewer-frozen-extraction REVIEWER_FROZEN_EXTRACTION --reviewer-reconciliation REVIEWER_RECONCILIATION`.
+The legacy v1 explicit transport path is rejected. The accepted-reference mode
+is unchanged and cannot be passed off as a future independently approved
+contract. Neither mode authenticates reviewer identity cryptographically;
+a caller controlling all purported trusted pins can still forge approval.
+The source review must independently assess the scientific values. The
+second-layer tests deliberately rebuild a contract from wrong data, exposing
+why the contract is not an independent scientific inference method.
+
+Laterality rules: explicitly source-reported levocardia is a scoped
+cardiac-position assessment (local negative for dextrocardia), so a person
+with only levocardia is `partly_evaluated`, never `negative_as_reported` for
+overall situs nor `not_reported`. Preserve it alongside any documented
+abnormality, in which case person status remains abnormal. A local explicit
+no-dextrocardia statement needs assessed source scope. Recorded/unknown
+entries are missingness-only sentinels: permitted missingness kind, no
+assessment scope/type or orientation, unspecified/situs compartment, and
+canonical “not reported”, “not stated”, “unknown”, or “not assessed” text.
+Actual assessed normal/abnormal observations must use appropriate structured
+polarity and source evidence rather than being hidden under missingness.
+No lexical inference of additional source morphology; the reviewed contract
+still binds every field and qualifier.
