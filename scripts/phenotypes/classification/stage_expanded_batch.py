@@ -4,11 +4,13 @@
 The separately frozen Agent B expectation is a test oracle, never an input
 generator. A separate user-approved delta can enable named search-only routes.
 An input hash identifies candidate bytes, not independent review or approval.
+A separately verified independent review contract is mandatory for all writes.
 """
 from __future__ import annotations
 import argparse, collections, hashlib, json, re, shutil, sqlite3, tempfile
 from pathlib import Path
 from accepted_record_registry import record_key, recorded_hpo_id, require
+import expanded_review_contract as review
 
 # Source phenotype semantics (not ontology traversal). The mapping keys are
 # reviewed concepts, and the row label/term is checked independently.
@@ -58,7 +60,7 @@ def canon(obj): return json.dumps(obj,sort_keys=True,ensure_ascii=False,separato
 def sha(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def checked_json(path,digest):
     require(sha(path)==digest, f'digest mismatch: {Path(path).name}')
-    return json.loads(Path(path).read_text())
+    return review.strict_json(Path(path).read_bytes())
 def index(rows,key):
     result={r[key]:r for r in rows}
     require(len(result)==len(rows),f'duplicate {key}')
@@ -100,7 +102,50 @@ def validate_site(f):
         require(f['site']=='systemic_venous' and f['side']=='left' and f['level']=='coronary_sinus','specific SVC drainage lost')
     if c=='tof_with_pa':require(f['site']=='compound_conotruncal','combined TOF/PA scope lost')
 
-def validate_data(source,central,expected,labels,approval):
+def validate_laterality(persons, lat):
+    by_person=collections.defaultdict(list)
+    for x in lat.values():
+        require(x['person_key'] in persons and all(x.get(k) for k in
+                ('compartment','kind','source_description','source_doi','locator','polarity')),
+                'missing laterality evidence')
+        require(x['polarity'] in {'positive','negative','negative_for_dextrocardia',
+                                  'partly_evaluated','unknown','recorded'},'unexpected polarity')
+        if x['polarity'] in {'negative','partly_evaluated'}:
+            require(isinstance(x.get('assessment_scope'),str) and x['assessment_scope'].strip(),
+                    'reported negative/partial status lacks explicit assessment scope')
+            require(x.get('assessment_type') in
+                    {'explicit_laterality_assessment','source_explicit_negative_unspecified_sites'},
+                    'negative/partial status requires a reviewer-classified explicit assessment')
+            if x['polarity']=='partly_evaluated':
+                require(x['assessment_type']=='explicit_laterality_assessment',
+                        'partial status requires actual scoped evaluation, not an unspecified negative')
+                require(x['compartment'] in {'cardiac_position','atrial_situs','thoracic','abdominal','situs'},
+                        'partial evaluation requires specified laterality-relevant compartment')
+        if x['compartment']=='cardiac_position':
+            require(x['orientation'] in {'not_stated','intrinsic_orientation_documented',
+                    'secondary_displacement','unresolved'},'unreviewed cardiac position')
+        else:
+            require(x['orientation'] is None,'non-position observation assigned orientation')
+        by_person[x['person_key']].append(x)
+    for p,x in persons.items():
+        pols={o['polarity'] for o in by_person[p]}
+        status=x['laterality_status']
+        if status=='abnormal_documented':
+            require('positive' in pols,'abnormal status lacks positive observation')
+        elif status=='negative_as_reported':
+            require('negative' in pols and not pols&{'positive','partly_evaluated'},
+                    'negative as reported requires explicit negative, not partial or positive')
+        elif status=='partly_evaluated':
+            require('partly_evaluated' in pols and 'positive' not in pols,
+                    'partial status requires explicit laterality-relevant evaluation')
+        elif status=='not_reported':
+            require(not pols&{'positive','negative','partly_evaluated','negative_for_dextrocardia'},
+                    'unreported status has assessed or positive laterality')
+        else:
+            raise ValueError('unknown laterality status')
+
+def validate_data(source,central,expected,labels,approval,contract):
+    review.validate_inputs(contract,source,central,expected,approval)
     require(source['schema']=='expanded_candidate_input_v2' and set(source)=={'schema','construction','persons','findings','laterality_observations','context_observations'},'unrecognized candidate schema or extra ontology input')
     persons=index(source['persons'],'person_key'); findings=index(source['findings'],'finding_id')
     lat=index(source['laterality_observations'],'laterality_id'); ctx=index(source['context_observations'],'context_id')
@@ -123,18 +168,8 @@ def validate_data(source,central,expected,labels,approval):
         require(x['source_access']!='primary_verified_by_b' or ep[p]['source_access']=='primary read','false Agent B source confirmation')
     source_ids={(p['source_doi'],p['source_case']) for p in persons.values()}
     require(len(source_ids)==len(persons),'duplicate source person')
-    # Capture source-reported cardiac position by structured scope, never lexical
-    # candidate matching. Unreported status has no fabricated observation.
-    positive=collections.defaultdict(list)
-    for x in lat.values():
-        require(x['person_key'] in persons and all(x.get(k) for k in ('compartment','kind','source_description','source_doi','locator','polarity')),'missing laterality evidence')
-        require(x['polarity'] in {'positive','negative_for_dextrocardia','unknown'},'unexpected polarity')
-        if x['compartment']=='cardiac_position':
-            require(x['orientation'] in {'not_stated','intrinsic_orientation_documented','secondary_displacement','unresolved'},'unreviewed cardiac position')
-        else:require(x['orientation'] is None,'non-position observation assigned orientation')
-        if x['polarity']=='positive':positive[x['person_key']].append(x)
-    for p,x in persons.items():
-        require(x['laterality_status']==('abnormal_documented' if positive[p] else 'not_reported'),'laterality status inconsistent with scoped observations')
+    # Source-reported scope, not genotype or routine imaging, determines status.
+    validate_laterality(persons,lat)
     for x in ctx.values():
         require(x['person_key'] in persons and x['assertion_scope']=='context_only_no_new_accepted_pair' and x['locator'] and x['source_doi'],'unscoped context')
         if x['concept']=='ps_site_unknown':require(x['site']=='unspecified','source-unspecified PS relabelled')
@@ -326,20 +361,41 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     for x in ('source','central','expectations','approval','pilot','hpo','output'):p.add_argument('--'+x,type=Path,required=True)
     for x in ('source','central','expectations','approval','pilot','hpo'):p.add_argument('--'+x+'-sha256',required=True)
+    mode=p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--review-contract',type=Path)
+    mode.add_argument('--accepted-reference-zip',type=Path)
+    p.add_argument('--trusted-review-contract-sha256')
+    p.add_argument('--review-signature-zip',type=Path)
+    p.add_argument('--trusted-review-signature-sha256')
     a=p.parse_args(argv)
+    if a.review_contract:
+        require(not a.review_signature_zip and not a.trusted_review_signature_sha256
+                and a.trusted_review_contract_sha256,'independent contract mode needs trusted contract digest alone')
+        contract=review.load_contract(a.review_contract,a.trusted_review_contract_sha256)
+        trust_mode='independently reviewed explicit contract'
+        trust_digest=a.trusted_review_contract_sha256
+    else:
+        require(a.review_signature_zip and a.trusted_review_signature_sha256
+                and not a.trusted_review_contract_sha256,'signed reference requires separate trusted reviewer ZIP digest')
+        contract=review.load_accepted_reference(a.accepted_reference_zip,a.review_signature_zip,
+                                                 a.trusted_review_signature_sha256)
+        trust_mode='projection from independently accepted manifest and detached review'
+        trust_digest=a.trusted_review_signature_sha256
     require(not a.output.exists(),'output already exists')
     source=checked_json(a.source,a.source_sha256);central=checked_json(a.central,a.central_sha256)
     expected=checked_json(a.expectations,a.expectations_sha256);approval=checked_json(a.approval,a.approval_sha256)
     require(sha(a.pilot)==a.pilot_sha256 and sha(a.hpo)==a.hpo_sha256,'pilot or HPO authority digest mismatch')
+    require(a.pilot_sha256==contract['pilot_sha256'] and a.hpo_sha256==contract['hpo_sha256'],'reviewed pilot/HPO authority differs')
     labels=hpo_labels(a.hpo)
     require(all(x in labels for x in REQUIRED_QUERY_IDS|{h for t in ROUTES.values() for h in t}),'pinned nonobsolete HPO IDs missing')
-    data=validate_data(source,central,expected,labels,approval)
+    data=validate_data(source,central,expected,labels,approval,contract)
     pilot=sqlite3.connect(f'file:{a.pilot.resolve()}?mode=ro',uri=True)
     old=snapshots(pilot);require(not set(data[0])&{x[0] for x in pilot.execute('SELECT person_id FROM persons')},'person overlap with pilot')
     baseline=routed_search(*data[:4],data[5],set())
     base_checks=query_checks(baseline,data[4],data[0],expected,pilot,{})
     approved=set(approval['approved_rules']);search=routed_search(*data[:4],data[5],approved)
     checks=query_checks(search,data[4],data[0],expected,pilot,approval['expected_delta'])
+    review.validate_relations(contract,data[5],baseline,search)
     pilot.close()
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.expanded-candidate-',dir=a.output.parent) as td:
@@ -347,11 +403,12 @@ def main(argv=None):
         with sqlite3.connect(db_path) as db:
             db.execute('PRAGMA foreign_keys=ON')
             add_tables(db,*data,search)
+            review.validate_persisted(db,contract,source,expected,approval,data[4])
             require(snapshots(db,set(old))==old,'fixed pilot SQL definitions or data changed')
             for c in checks:
                 actual={r[0] for r in db.execute('SELECT DISTINCT person_key FROM expanded_combined_candidate_search WHERE term_id=?',(c['term_id'],))}
                 require(actual==set(c['pilot_people'])|set(c['new_people']),'actual SQL query membership differs')
-        audit=dict(status='candidate_staging_not_production',source_sha256=a.source_sha256,central_sha256=a.central_sha256,independent_expectations_sha256=a.expectations_sha256,approval_sha256=a.approval_sha256,pilot_sha256=a.pilot_sha256,hpo_sha256=a.hpo_sha256,unchanged_pilot_sql_objects=len(old),rows=len(data[4]),people=len(data[0]),findings=len(data[1]),finding_row_links=len(data[5]),person_row_links=len({(x[1],x[2]) for x in data[5]}),families_min=family_range(data[0],data[0])[0],families_max=family_range(data[0],data[0])[1],baseline_queries=base_checks,approved_queries=checks,source_access_limits='Palencia-Campos original indexed text, PDF unavailable; Agent B secondary-only. Open and conditional row-linked candidates not exact.',approval_locator=approval['locator'],review_note='Candidate source data: not an independently signed import lock. No production/backfill.')
+        audit=dict(status='candidate_staging_not_production',source_sha256=a.source_sha256,central_sha256=a.central_sha256,independent_expectations_sha256=a.expectations_sha256,approval_sha256=a.approval_sha256,pilot_sha256=a.pilot_sha256,hpo_sha256=a.hpo_sha256,unchanged_pilot_sql_objects=len(old),rows=len(data[4]),people=len(data[0]),findings=len(data[1]),finding_row_links=len(data[5]),person_row_links=len({(x[1],x[2]) for x in data[5]}),families_min=family_range(data[0],data[0])[0],families_max=family_range(data[0],data[0])[1],baseline_queries=base_checks,approved_queries=checks,source_access_limits={'by_person':{p['person_key']:{'source_access':p['source_access'],'caveat':p.get('caveat','')} for p in data[0].values()},'mapping':'Open and conditional row-linked candidates are not exact. Consult each reviewed source_access/caveat for scope.'},independent_contract={'mode':trust_mode,'trusted_digest':trust_digest,'canonical_contract_sha256':review.digest(contract),'reviewer':contract['reviewer'],'review_locator':contract['review_locator'],'scope':contract['scope']},approval_locator=approval['locator'],review_note='New engineering validation replay; the independent input/relationship contract is bounded to its review scope. This output itself is not an independently signed import lock. No production/backfill.')
         (target/'audit.json').write_text(json.dumps(audit,indent=2,ensure_ascii=False)+'\n')
         target.rename(a.output)
     print(canon({'status':audit['status'],'rows':audit['rows'],'people':audit['people'],'findings':audit['findings'],'queries':len(checks),'unchanged_pilot_sql_objects':len(old)}))
