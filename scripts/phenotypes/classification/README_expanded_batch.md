@@ -237,3 +237,30 @@ the local assessment; an isolated levocardia remains partly_evaluated. Positive
 abnormal findings take precedence; explicit partial assessment remains partial
 where appropriate. No fixed person status changed. All retrieval is staged
 findings only. No source completeness audit or new atrium policy is included.
+
+
+### Contract v3 validator follow-up: detached evidence and fixed pilot rows
+
+The contract schema, trusted digests, projection, staging tables, reviewed
+searches and signed reference outputs are unchanged. The code now refuses
+reviewer evidence consisting only of whitespace/format controls, a Unicode
+BOM, JSON null, blank strings or empty containers (including whitespace
+inside containers and nested empty values). Nonempty text, CSV/TSV, JSON
+and binary artifacts remain admissible; this checks structural nonemptiness,
+not scientific adequacy, identity, provenance or chronology. Independently
+pinned actual reviewer files and the SCUTER log remain required.
+
+The standalone persisted-database validator now requires the original
+contract-pinned pilot database via keyword argument `pilot_path=...`.
+It verifies the digest of the original bytes and reviewed object inventory,
+then compares all original table and view rows (retaining multiplicity and
+typed values) with the resulting database, using explicit main-schema
+identifiers. Omitting the pilot file or substituting a file with a different
+digest fails closed. The CLI supplies its existing `--pilot` input and still
+checks its own before/after snapshots and actual search results. Standalone
+callers must use the digest-pinned pilot from the independently accepted
+contract, never generate a new trusted digest from an altered reference.
+
+This remains a fixed-reference engineering replay only. It neither changes
+the accepted contract v3 bytes nor approves the pending separate overlay,
+new batches, production, backfill, new scientific mappings or grades.

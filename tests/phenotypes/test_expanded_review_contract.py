@@ -89,6 +89,64 @@ class ContractTests(unittest.TestCase):
             for i in (4,5):
                 modified=(*args[:-1],{rc.digest_bytes(args[i].read_bytes())})
                 with self.assertRaisesRegex(ValueError,'byte-identical'):rc.load_contract(*modified)
+    def test_semantically_empty_reviewer_artifacts_refused(self):
+        empty=(b'{ }',b'[  ]',b'null',b'"  "',b'{"rows":[]}',b'[null,{}]',
+               b'\xef\xbb\xbf',b'\xef\xbb\xbf { }',b' \xef\xbb\xbf\xef\xbb\xbf { }',b'\xff\xfe',
+               b'\xff\xfe\x00\x00',b'\x00\x00\xfe\xff',b'\xef\xbb\xbf \n\t',
+               '\u200b\ufeff \n'.encode())
+        for i in (4,5):
+            for content in empty:
+                with self.subTest(i=i,content=content),tempfile.TemporaryDirectory() as d:
+                    args=self.fixture(d)
+                    args[i].write_bytes(content)
+                    field='frozen_extraction_sha256' if i==4 else 'reconciliation_sha256'
+                    # Deliberately rehash every artifact so rejection tests the
+                    # structural guard, rather than a mismatched byte hash.
+                    c=rc.strict_json(args[0].read_bytes())
+                    c['review_evidence'][field]=rc.digest_bytes(content)
+                    args[0].write_bytes(rc.canonical(c));pin=rc.digest_bytes(args[0].read_bytes())
+                    a=rc.strict_json(args[2].read_bytes())
+                    a.update(contract_sha256=pin,**{field:rc.digest_bytes(content)})
+                    args[2].write_bytes(rc.canonical(a))
+                    with self.assertRaisesRegex(ValueError,'evidence is empty'):
+                        rc.load_contract(args[0],pin,args[2],rc.digest_bytes(args[2].read_bytes()),*args[4:])
+    def test_nonempty_evidence_alternative_formats(self):
+        for content in (b'reviewer note',b'id\tvalue\n1\tx',b'{"rows":[{"id":1}]}',
+                        b'\xef\xbb\xbf{"rows":[1]}',b'PK\x03\x04\xff'):
+            with self.subTest(content=content):
+                self.assertTrue(rc.reviewer_evidence_nonempty(content))
+    def test_standalone_pilot_requires_exact_file_and_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'pilot.sqlite'
+            with sqlite3.connect(p) as a:
+                a.executescript('CREATE TABLE persons(person_id TEXT,gene TEXT);'
+                                "INSERT INTO persons VALUES('P01','SYNTH'),('P02','SYNTH');"
+                                'CREATE TABLE links(x TEXT);'
+                                "INSERT INTO links VALUES('a'),('a'),('b');"
+                                'CREATE VIEW pilot_view AS SELECT * FROM persons;')
+            with sqlite3.connect(':memory:') as x,sqlite3.connect(p) as a:
+                x.deserialize(p.read_bytes())
+                c={'pilot_sha256':rc.digest_bytes(p.read_bytes()),'object_binding':{'pilot':rc.object_inventory(a)}}
+                rc.validate_pilot_contents(x,c,p)
+                with self.assertRaisesRegex(ValueError,'requires the contract-pinned pilot'):
+                    rc.validate_pilot_contents(x,c,None)
+                q=Path(d)/'wrong.sqlite';q.write_bytes(p.read_bytes()+b' ')
+                with self.assertRaisesRegex(ValueError,'trusted digest mismatch'):
+                    rc.validate_pilot_contents(x,c,q)
+                x.execute("UPDATE persons SET gene='ERR' WHERE person_id='P01'")
+                with self.assertRaisesRegex(ValueError,'persisted fixed pilot rows differ'):
+                    rc.validate_pilot_contents(x,c,p)
+                x.rollback()
+                x.deserialize(p.read_bytes())
+                x.execute('DELETE FROM links WHERE rowid=(SELECT MIN(rowid) FROM links)')
+                # Same distinct values; row multiplicity still differs.
+                with self.assertRaisesRegex(ValueError,'persisted fixed pilot rows differ'):
+                    rc.validate_pilot_contents(x,c,p)
+                x.rollback()
+                x.deserialize(p.read_bytes())
+                x.execute("INSERT INTO links VALUES('invented')")
+                with self.assertRaisesRegex(ValueError,'persisted fixed pilot rows differ'):
+                    rc.validate_pilot_contents(x,c,p)
     def test_full_persisted_object_inventory(self):
         db=sqlite3.connect(':memory:');db.execute('CREATE TABLE synthetic(x UNIQUE)')
         before=rc.object_inventory(db)

@@ -434,7 +434,7 @@ def main(argv=None):
         with sqlite3.connect(db_path) as db:
             db.execute('PRAGMA foreign_keys=ON')
             add_tables(db,*data,search)
-            review.validate_persisted(db,contract,source,expected,approval,data[4])
+            review.validate_persisted(db,contract,source,expected,approval,data[4],pilot_path=a.pilot)
             require(snapshots(db,set(old))==old,'fixed pilot SQL definitions or data changed')
             for c in checks:
                 actual={r[0] for r in db.execute('SELECT DISTINCT person_key FROM expanded_combined_candidate_search WHERE term_id=?',(c['term_id'],))}

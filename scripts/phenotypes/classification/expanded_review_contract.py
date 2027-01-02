@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -166,6 +167,52 @@ def validate_shape(contract):
                 f'invalid relation contract: {k}')
     return contract
 
+def reviewer_evidence_nonempty(raw):
+    """Reject empty text/JSON witnesses without prescribing a reviewer file format.
+
+    This is a structural guard, not a claim that a nonempty artifact contains
+    adequate independent evidence. Binary evidence remains admissible.
+    """
+    # Interpret recognized Unicode BOMs before considering a file to be binary.
+    if raw.startswith((b'\xff\xfe\x00\x00', b'\x00\x00\xfe\xff')):
+        encoding='utf-32'
+    elif raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        encoding='utf-16'
+    else:
+        encoding='utf-8-sig'
+    try:
+        text=raw.decode(encoding)
+    except UnicodeError:
+        return bool(raw.strip())
+    def meaningful(value):
+        return any(not c.isspace() and unicodedata.category(c) not in {'Cc','Cf'} for c in value)
+    if not meaningful(text):
+        return False
+    # Repeated BOMs or surrounding Unicode format controls do not turn an
+    # otherwise empty JSON container into evidence.
+    start=0;end=len(text)
+    while start<end and not meaningful(text[start]):
+        start+=1
+    while end>start and not meaningful(text[end-1]):
+        end-=1
+    text=text[start:end]
+    try:
+        value=strict_json(text)
+    except ValueError:
+        # Text, CSV/TSV and other formats need not be valid JSON.
+        return True
+    def has_content(node):
+        if node is None:
+            return False
+        if isinstance(node,str):
+            return meaningful(node)
+        if isinstance(node,list):
+            return any(has_content(x) for x in node)
+        if isinstance(node,dict):
+            return any(has_content(x) for x in node.values())
+        return True
+    return has_content(value)
+
 def load_contract(path,trusted_digest,attestation,attestation_digest,frozen_extraction,reconciliation,candidate_input_digests):
     """Explicit future contract requires separately pinned reviewer attestation
     and the reviewer's actual two separate evidence artifacts. Caller retrieves
@@ -193,7 +240,7 @@ def load_contract(path,trusted_digest,attestation,attestation_digest,frozen_extr
             all(hex_digest(v) for v in candidate_input_digests),'candidate input digest inventory required')
     for path,key in ((frozen_extraction,'frozen_extraction_sha256'),(reconciliation,'reconciliation_sha256')):
         raw=checked_bytes(path,e[key])
-        require(raw.strip() and raw.strip() not in {b'{}',b'[]',b'null'},
+        require(reviewer_evidence_nonempty(raw),
                 'reviewer extraction/reconciliation evidence is empty')
         require(e[key] not in candidate_input_digests,
                 'reviewer evidence is byte-identical to a candidate input')
@@ -266,10 +313,33 @@ def load_accepted_reference(candidate_zip,signature_zip,trusted_signature_digest
                 'accepted_manifest_sha256':sig['accepted_manifest_sha256'],'review_signature_sha256':trusted_signature_digest,
                 'frozen_expectations_sha256':sig['frozen_expectations_sha256']}))
 
-def validate_persisted(db,contract,source,expectations,approval,expected_records):
+def validate_pilot_contents(db,contract,pilot_path):
+    """Require the exact contract-pinned pilot bytes for standalone validation.
+
+    Deserialize the digest-checked bytes, not a second unverified file read.
+    Compare every preserved pilot table and view as a multiset of typed rows.
+    """
+    require(pilot_path is not None,'standalone validation requires the contract-pinned pilot database')
+    data=checked_bytes(pilot_path,contract['pilot_sha256'])
+    with sqlite3.connect(':memory:') as pilot:
+        pilot.deserialize(data)
+        pilot.execute('PRAGMA query_only=ON')
+        require(object_inventory(pilot)==contract['object_binding']['pilot'],
+                'reference pilot object inventory differs from independent contract')
+        for typ,name,_,_ in contract['object_binding']['pilot']:
+            if typ not in {'table','view'}:
+                continue
+            identifier='"'+name.replace('"','""')+'"'
+            query='SELECT * FROM main.'+identifier
+            before=sorted(map(repr,pilot.execute(query).fetchall()))
+            after=sorted(map(repr,db.execute(query).fetchall()))
+            require(after==before,f'persisted fixed pilot rows differ: {name}')
+
+def validate_persisted(db,contract,source,expectations,approval,expected_records,*,pilot_path=None):
     """Check SQL materialization, not merely the pre-insert Python structures.
     Typed columns must agree with the independently reviewed JSON details;
     actual stored relations must agree with the frozen reviewer contract.
+    The exact original pilot file is mandatory even for standalone callers.
     """
     actual={name:sql for name,sql in db.execute("SELECT name,sql FROM sqlite_master WHERE type='view'")}
     vb=contract['view_binding']
@@ -278,6 +348,7 @@ def validate_persisted(db,contract,source,expectations,approval,expected_records
     require(added==vb['added_views'],'persisted added view definitions differ from independent contract')
     require(object_inventory(db)==contract['object_binding']['staged'],
             'persisted full database object inventory differs from independent contract')
+    validate_pilot_contents(db,contract,pilot_path)
     sections={
         'persons':('expanded_person',('person_key','family_key','uncertain_family_group','gene','laterality_status')),
         'findings':('expanded_finding',('finding_id','person_key','concept','source_description','site','level','side','timing')),
