@@ -213,3 +213,27 @@ Actual assessed normal/abnormal observations must use appropriate structured
 polarity and source evidence rather than being hidden under missingness.
 No lexical inference of additional source morphology; the reviewed contract
 still binds every field and qualifier.
+
+### Contract v3: full persisted inventory and evidence guards
+
+Version 3 preserves all v2 independent-review requirements and additionally
+binds the complete SQLite object inventory (type, name, table name and SQL,
+including internal autoindexes with null definitions). The CLI compares the
+pinned pilot inventory and completed staging inventory with the reviewed
+contract. Root-page numbers are deliberately excluded; data and relation
+checks remain in place. No new database schema or retrieval rule is introduced.
+
+Reviewer extraction and reconciliation must be nonempty actual artifacts. Both
+are independently pinned and may not be byte-identical to any candidate input
+(source, central, expectations, approval, pilot or ontology). This guard does
+not prove independent scientific review, nor detect a copied artifact edited
+by a byte; reviewers and operators must establish independence through the log
+and actual source reconciliation. The alias-name and all-forged-trust-pin
+limitations remain; identities are declarations, not public-key authentication.
+
+For scoped laterality, an explicit overall negative as reported plus local
+levocardia receives the deterministic status negative_as_reported, retaining
+the local assessment; an isolated levocardia remains partly_evaluated. Positive
+abnormal findings take precedence; explicit partial assessment remains partial
+where appropriate. No fixed person status changed. All retrieval is staged
+findings only. No source completeness audit or new atrium policy is included.

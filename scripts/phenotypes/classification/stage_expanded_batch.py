@@ -151,7 +151,7 @@ def validate_laterality(persons, lat):
             require('negative' in pols and not pols&{'positive','partly_evaluated'},
                     'negative as reported requires explicit negative, not partial or positive')
         elif status=='partly_evaluated':
-            require(bool(pols&{'partly_evaluated','negative_for_dextrocardia'}) and 'positive' not in pols,
+            require(('partly_evaluated' in pols or ('negative_for_dextrocardia' in pols and 'negative' not in pols)) and 'positive' not in pols,
                     'partial status requires explicit laterality-relevant evaluation')
         elif status=='not_reported':
             require(not pols&{'positive','negative','partly_evaluated','negative_for_dextrocardia'},
@@ -393,7 +393,8 @@ def main(argv=None):
                 and a.reviewer_frozen_extraction and a.reviewer_reconciliation,
                 'future contract mode requires independent attestation and frozen reviewer evidence with trusted pins')
         contract=review.load_contract(a.review_contract,a.trusted_review_contract_sha256,a.review_attestation,
-                 a.trusted_review_attestation_sha256,a.reviewer_frozen_extraction,a.reviewer_reconciliation)
+                 a.trusted_review_attestation_sha256,a.reviewer_frozen_extraction,a.reviewer_reconciliation,
+                 {sha(getattr(a,k)) for k in ('source','central','expectations','approval','pilot','hpo')})
         trust_mode='independently reviewed explicit contract'
         trust_digest=a.trusted_review_contract_sha256
         attestation_digest=a.trusted_review_attestation_sha256
@@ -416,6 +417,7 @@ def main(argv=None):
     require(all(x in labels for x in REQUIRED_QUERY_IDS|{h for t in ROUTES.values() for h in t}),'pinned nonobsolete HPO IDs missing')
     data=validate_data(source,central,expected,labels,approval,contract)
     pilot=sqlite3.connect(f'file:{a.pilot.resolve()}?mode=ro',uri=True)
+    require(review.object_inventory(pilot)==contract['object_binding']['pilot'],'review contract pilot object inventory inconsistent with pinned pilot')
     require(contract['view_binding']['pilot_view_names']==sorted(n for n, in pilot.execute(
             "SELECT name FROM sqlite_master WHERE type='view'")),
             'review contract pilot view inventory disagrees with pinned pilot')

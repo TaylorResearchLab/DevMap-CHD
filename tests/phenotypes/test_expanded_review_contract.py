@@ -23,6 +23,8 @@ class ContractTests(unittest.TestCase):
             finding_links=self.links,baseline_search=self.base,approved_search=self.approved,
             pilot_sha256='1'*64,hpo_sha256='2'*64,
             views={'pilot_view_names':['pilot_view'],'added_views':{'expanded_view':'CREATE VIEW expanded_view AS SELECT 1'}},
+            objects=[['table','added','added','CREATE TABLE added(x)'],['view','pilot_view','pilot_view','CREATE VIEW pilot_view AS SELECT 1']],
+            pilot_objects=[['view','pilot_view','pilot_view','CREATE VIEW pilot_view AS SELECT 1']],
             review_evidence={'mode':'independent_future_contract','frozen_extraction_sha256':rc.digest_bytes(b'frozen synthetic reviewer extraction'),
                              'reconciliation_sha256':rc.digest_bytes(b'synthetic independent reconciliation')})
     def check(self,s=None,c=None,e=None,a=None):
@@ -66,7 +68,7 @@ class ContractTests(unittest.TestCase):
         att.update(schema='expanded_independent_review_attestation_v1',verdict='accepted for staging contract',
             contract_sha256=pin,**{k:v for k,v in self.contract['review_evidence'].items() if k!='mode'})
         a=root/'attestation.json';a.write_bytes(rc.canonical(att))
-        return p,pin,a,rc.digest_bytes(a.read_bytes()),x,y
+        return p,pin,a,rc.digest_bytes(a.read_bytes()),x,y,{'3'*64}
     def test_untrusted_self_rehash_is_not_independent(self):
         with tempfile.TemporaryDirectory() as d:
             args=self.fixture(d)
@@ -81,6 +83,22 @@ class ContractTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 args=self.fixture(d);args[index].write_bytes(b'changed reviewer records')
                 with self.assertRaisesRegex(ValueError,'trusted digest mismatch'):rc.load_contract(*args)
+    def test_reviewer_evidence_not_candidate(self):
+        with tempfile.TemporaryDirectory() as d:
+            args=self.fixture(d)
+            for i in (4,5):
+                modified=(*args[:-1],{rc.digest_bytes(args[i].read_bytes())})
+                with self.assertRaisesRegex(ValueError,'byte-identical'):rc.load_contract(*modified)
+    def test_full_persisted_object_inventory(self):
+        db=sqlite3.connect(':memory:');db.execute('CREATE TABLE synthetic(x UNIQUE)')
+        before=rc.object_inventory(db)
+        self.assertTrue(any(r[0]=='index' and r[3] is None for r in before))
+        db.execute('CREATE TRIGGER t AFTER INSERT ON synthetic BEGIN DELETE FROM synthetic; END')
+        self.assertTrue(any(r[0]=='trigger' and r[1]=='t' for r in rc.object_inventory(db)))
+        self.assertNotEqual(before,rc.object_inventory(db))
+    def test_bad_object_contract(self):
+        c=copy.deepcopy(self.contract);c['object_binding']['staged']=[]
+        with self.assertRaisesRegex(ValueError,'object inventory'):rc.validate_shape(c)
     def test_reviewer_cannot_be_preparer(self):
         c=copy.deepcopy(self.contract);c['reviewer']=c['preparer']
         with self.assertRaisesRegex(ValueError,'distinct'):rc.validate_shape(c)
@@ -146,6 +164,12 @@ class LateralityTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.check('not_reported',o)
         self.check('partly_evaluated',o)
         self.assertEqual(stage.routed_search({}, {},{'L':o},{},[],set()),[])
+    def test_overall_negative_plus_levocardia_unique_status(self):
+        o=self.obs('negative_for_dextrocardia');o.update(kind='levocardia',compartment='cardiac_position',orientation='not_stated')
+        un=self.obs('negative');un['assessment_type']='source_explicit_negative_unspecified_sites'
+        self.check('negative_as_reported',o,un)
+        with self.assertRaises(ValueError):self.check('partly_evaluated',o,un)
+        self.check('abnormal_documented',o,un,self.obs('positive'))
     def test_recorded_unknown_are_missingness_only(self):
         o=dict(person_key='X',laterality_id='L',kind='status_not_reported',compartment='not_stated',
             source_description='Not reported',source_doi='synthetic',locator='table',orientation=None)

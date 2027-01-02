@@ -19,7 +19,7 @@ from pathlib import Path
 
 from accepted_record_registry import record_key, require
 
-SCHEMA = 'expanded_review_contract_v2'
+SCHEMA = 'expanded_review_contract_v3'
 SOURCE_SECTIONS = {'persons':'person_key','findings':'finding_id',
                    'laterality_observations':'laterality_id',
                    'context_observations':'context_id'}
@@ -88,19 +88,25 @@ def view_binding(pilot_db, expanded_db):
     require(all(after.get(n)==sql for n,sql in before.items()),'fixed pilot view definitions changed')
     return {'pilot_view_names':sorted(before),'added_views':{n:sql for n,sql in after.items() if n not in before}}
 
+def object_inventory(db):
+    # Include all persisted objects, including autoindexes with NULL SQL.
+    # Do not compare execution-dependent root page numbers.
+    return [list(r) for r in db.execute(
+        "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name")]
+
 def make_contract(*,preparer,preparer_id,reviewer,reviewer_id,review_locator,scope,source,central,expectations,approval,
-                  finding_links,baseline_search,approved_search,pilot_sha256,hpo_sha256,views,review_evidence):
+                  finding_links,baseline_search,approved_search,pilot_sha256,hpo_sha256,views,review_evidence,objects,pilot_objects):
     """Construct candidate contract only; construction does not confer approval."""
     return {'schema':SCHEMA,'preparer':preparer,'preparer_id':preparer_id,'reviewer':reviewer,
             'reviewer_id':reviewer_id,'review_locator':review_locator,'scope':scope,
             'input_binding':input_binding(source,central,expectations,approval),
             'relation_binding':relation_binding(finding_links,baseline_search,approved_search),
             'pilot_sha256':pilot_sha256,'hpo_sha256':hpo_sha256,'view_binding':views,
-            'review_evidence':review_evidence}
+            'review_evidence':review_evidence,'object_binding':{'pilot':pilot_objects,'staged':objects}}
 
 def validate_shape(contract):
     require(set(contract)=={'schema','preparer','preparer_id','reviewer','reviewer_id','review_locator',
-        'scope','input_binding','relation_binding','pilot_sha256','hpo_sha256','view_binding','review_evidence'} and
+        'scope','input_binding','relation_binding','pilot_sha256','hpo_sha256','view_binding','review_evidence','object_binding'} and
         contract['schema']==SCHEMA,'invalid review contract version or fields')
     require(all(isinstance(contract[x],str) and contract[x].strip() for x in
                 ('preparer','preparer_id','reviewer','reviewer_id','review_locator','scope')),
@@ -131,6 +137,16 @@ def validate_shape(contract):
         all(isinstance(x,str) and x for x in views['pilot_view_names']) and isinstance(views['added_views'],dict)
         and views['added_views'] and all(isinstance(k,str) and k and isinstance(v,str) and v for k,v in views['added_views'].items())
         and not set(views['added_views'])&set(views['pilot_view_names']),'invalid reviewed view definitions')
+    ob=contract['object_binding']
+    require(set(ob)=={'pilot','staged'},'missing database object inventory')
+    for rows in ob.values():
+        require(isinstance(rows,list) and rows and all(isinstance(r,list) and len(r)==4
+            and r[0] in {'table','index','view','trigger'} and isinstance(r[1],str) and r[1]
+            and isinstance(r[2],str) and (r[3] is None or isinstance(r[3],str)) for r in rows)
+            and len({(r[0],r[1]) for r in rows})==len(rows)
+            and rows==sorted(rows,key=lambda r:(r[0],r[1])),
+            'invalid full database object inventory')
+    require(all(r in ob['staged'] for r in ob['pilot']),'fixed pilot object definition absent from reviewed staged inventory')
     require(all(hex_digest(contract[x]) for x in ('pilot_sha256','hpo_sha256')),
             'invalid reference authority digest')
     binding=contract['input_binding']
@@ -150,7 +166,7 @@ def validate_shape(contract):
                 f'invalid relation contract: {k}')
     return contract
 
-def load_contract(path,trusted_digest,attestation,attestation_digest,frozen_extraction,reconciliation):
+def load_contract(path,trusted_digest,attestation,attestation_digest,frozen_extraction,reconciliation,candidate_input_digests):
     """Explicit future contract requires separately pinned reviewer attestation
     and the reviewer's actual two separate evidence artifacts. Caller retrieves
     trust pins independently from the SCUTER review record. A hash by itself is
@@ -173,8 +189,14 @@ def load_contract(path,trusted_digest,attestation,attestation_digest,frozen_extr
             'attestation does not bind reviewer evidence')
     pins={trusted_digest,attestation_digest,e['frozen_extraction_sha256'],e['reconciliation_sha256']}
     require(len(pins)==4,'review evidence, contract and attestation must be separate artifacts')
-    checked_bytes(frozen_extraction,e['frozen_extraction_sha256'])
-    checked_bytes(reconciliation,e['reconciliation_sha256'])
+    require(isinstance(candidate_input_digests,(set,frozenset)) and candidate_input_digests and
+            all(hex_digest(v) for v in candidate_input_digests),'candidate input digest inventory required')
+    for path,key in ((frozen_extraction,'frozen_extraction_sha256'),(reconciliation,'reconciliation_sha256')):
+        raw=checked_bytes(path,e[key])
+        require(raw.strip() and raw.strip() not in {b'{}',b'[]',b'null'},
+                'reviewer extraction/reconciliation evidence is empty')
+        require(e[key] not in candidate_input_digests,
+                'reviewer evidence is byte-identical to a candidate input')
     return contract
 
 def validate_inputs(contract,source,central,expectations,approval):
@@ -234,13 +256,13 @@ def load_accepted_reference(candidate_zip,signature_zip,trusted_signature_digest
             baseline=[r for r in approved if r[3]!='new_approved_search_only']
             with sqlite3.connect(':memory:') as pilot_db:
                 pilot_db.deserialize(z.read('pilot-v24-stage-candidate/staging.sqlite'))
-                views=view_binding(pilot_db,db)
+                views=view_binding(pilot_db,db); pilot_objects=object_inventory(pilot_db); objects=object_inventory(db)
         return validate_shape(make_contract(preparer='Axel, Agent A',preparer_id='agent_a',reviewer=sig['reviewer'],
              reviewer_id='agent_b',review_locator='Agent B detached review ZIP SHA-256 '+trusted_signature_digest,
              scope=sig['scope'],source=source,central=central,expectations=expected,approval=approval,
              finding_links=links,baseline_search=baseline,approved_search=approved,
              pilot_sha256=files['pilot-v24-stage-candidate/staging.sqlite'],hpo_sha256=files['devmap-ontology-check/hp.obo'],
-             views=views,review_evidence={'mode':'accepted_reference_projection',
+             views=views,objects=objects,pilot_objects=pilot_objects,review_evidence={'mode':'accepted_reference_projection',
                 'accepted_manifest_sha256':sig['accepted_manifest_sha256'],'review_signature_sha256':trusted_signature_digest,
                 'frozen_expectations_sha256':sig['frozen_expectations_sha256']}))
 
@@ -254,6 +276,8 @@ def validate_persisted(db,contract,source,expectations,approval,expected_records
     require(set(vb['pilot_view_names'])<=set(actual),'fixed pilot view missing from stored database')
     added={n:sql for n,sql in actual.items() if n not in vb['pilot_view_names']}
     require(added==vb['added_views'],'persisted added view definitions differ from independent contract')
+    require(object_inventory(db)==contract['object_binding']['staged'],
+            'persisted full database object inventory differs from independent contract')
     sections={
         'persons':('expanded_person',('person_key','family_key','uncertain_family_group','gene','laterality_status')),
         'findings':('expanded_finding',('finding_id','person_key','concept','source_description','site','level','side','timing')),
