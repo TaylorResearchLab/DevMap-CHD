@@ -37,3 +37,15 @@ No automatic ontology hierarchy traversal.
 Run the accompanying private REBUILD.sh in a freshly extracted archive; it
 uses the exact signed base, frozen source files, PI-approved reviewed source
 data, and verifies deterministic outputs. No source case data belongs in Git.
+
+## Reviewer-requested bounded text revision
+The correction entry point now requires the immutable prior candidate archive
+and exact detached B review archive, both verified by their external hashes.
+It verifies every previous manifest member and reviewer-declared prior
+manifest/database, then applies the independently specified required text TSV
+to a copy of the prior source JSON. The new scope contains the exact
+correction allowlist and review digest. The actual candidate must equal that
+deterministic corrected source in full; all other fields/context/route/limits
+are unchanged, including the old scientific freezes. Locator/timing must
+equal the original A extraction except for a literal approved correction.
+This does not confer new independent signature or production permission.

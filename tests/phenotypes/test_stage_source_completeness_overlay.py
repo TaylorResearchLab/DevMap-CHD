@@ -1,9 +1,27 @@
 """Synthetic-only regression checks for additive source finding search."""
-import sys,unittest,sqlite3
+import sys,unittest,sqlite3,copy
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'scripts/phenotypes/classification'))
 import stage_source_completeness_overlay as m
 class OverlayTests(unittest.TestCase):
+    def test_reviewed_literal_corrections_only(self):
+        prior={'findings':[{'finding_id':'X','locator':'old','timing_method':'old timing','limit':'keep'}],
+               'atrium':[['P','x','single','single atrium','old limits','doi','loc']], 'context':[['X','x','keep']]}
+        rows=[dict(row='X',field='locator',candidate='old',correction='new',status='required'),
+              dict(row='P atrium row',field='criteria_limits',candidate='unused',correction='add: septal extent not stated',status='required')]
+        fixed,changes=m.approved_text_replay(prior,rows);scope={'text_review_sha256':'pinned','approved_text_corrections':changes}
+        m.validate_text_revision(fixed,scope,prior,{},rows,'pinned')
+        self.assertEqual(fixed['findings'][0]['locator'],'new')
+        self.assertEqual(prior['findings'][0]['locator'],'old')
+        for section,mutate in [('findings',lambda x:x[0].update(timing_method='new')),
+                              ('atrium',lambda x:x[0].__setitem__(4,'invented')),
+                              ('context',lambda x:x[0].__setitem__(2,'invented'))]:
+            bad=copy.deepcopy(fixed);mutate(bad[section])
+            with self.subTest(section=section),self.assertRaises(ValueError):m.validate_text_revision(bad,scope,prior,{},rows,'pinned')
+        bad=copy.deepcopy(scope);bad['approved_text_corrections'][0]['after']='invented'
+        with self.assertRaises(ValueError):m.validate_text_revision(fixed,bad,prior,{},rows,'pinned')
+    def test_unapproved_correction_field_rejected(self):
+        with self.assertRaises(ValueError):m.approved_text_replay({'findings':[],'atrium':[]},[dict(row='X',field='routes',candidate='',correction='invented',status='required')])
     def test_oracle_relations(self):
         self.assertEqual(m.oracle_routes('HP:0001674 exact; HP:0006695 broad only if approved'),
             [('HP:0001674','exactMatch'),('HP:0006695','broadMatch')])
